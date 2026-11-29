@@ -1,6 +1,17 @@
 # Venue Intelligence — Frontend
 
-Interface web do projeto Venue Intelligence / RaizEvento. O dashboard reúne uma representação 3D do espaço, indicadores de zonas, painel de telemetria das câmeras, síntese do evento, atrações e visualização de tendências de fila.
+## Vídeos do Google Drive
+
+Para desenvolvimento local, crie `frontend/.env.local` com:
+
+```env
+VITE_API_BASE_URL=http://localhost:8000
+VITE_API_TOKEN=dev-raiz-token-2026
+```
+
+Inicie o backend na raiz do projeto com `uvicorn --env-file .env app.main:app --reload --port 8000` e o frontend com `npm run dev` dentro de `frontend`. A pasta do Drive precisa permitir leitura para qualquer pessoa com o link. Depois, abra a aba **Vídeos do Drive** no painel.
+
+This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
 ## Repositórios relacionados
 

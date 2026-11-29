@@ -23,7 +23,7 @@ export interface HeatmapCardProps {
 const ESTADO_OPERACIONAL: Record<EstadoOperacional, { rotulo: string; classes: string }> = {
   NORMAL: {
     rotulo: 'Normal',
-    classes: 'bg-raiz-accent/15 text-raiz-accent border-raiz-accent/30',
+    classes: 'bg-raiz-accent/15 text-raiz-accent border-raiz-accent/40',
   },
   PRESSAO_MODERADA: {
     rotulo: 'Pressão moderada',
@@ -32,6 +32,14 @@ const ESTADO_OPERACIONAL: Record<EstadoOperacional, { rotulo: string; classes: s
   CRITICO: {
     rotulo: 'Crítico',
     classes: 'bg-rose-500/20 text-rose-400 border-rose-500/30',
+  },
+  ESTAVEL: {
+    rotulo: 'Estável',
+    classes: 'bg-raiz-accent/15 text-raiz-accent border-raiz-accent/40',
+  },
+  ACAO_EM_ANDAMENTO: {
+    rotulo: 'Ação em andamento',
+    classes: 'bg-amber-500/20 text-amber-400 border-amber-500/30',
   },
 };
 

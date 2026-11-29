@@ -1,11 +1,14 @@
-import React from 'react';
-import { Camera, RefreshCw, TriangleAlert } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Camera, Radio, RefreshCw, TriangleAlert, Video } from 'lucide-react';
 import { useCameraTelemetry } from '../../hooks/useCameraTelemetry';
 import type { CameraTelemetria } from '../../hooks/useCameraTelemetry';
+import { getDispatches } from '../../services/venueApi';
+import type { OperationalDispatchResponse } from '../../types/ops';
 import { STATUS_FLUXO } from '../Venue3DScene';
 import type { StatusFluxo } from '../Venue3DScene';
 import { formatarDuracao, separarNome } from '../../utils/publico';
 import { SeloSimulado } from '../publico/SeloSimulado';
+import { CameraVideoModal } from './CameraVideoModal';
 
 const COR_STATUS = {
   VERDE: 'bg-raiz-accent',
@@ -33,7 +36,11 @@ const Linha: React.FC<{ rotulo: string; valor: string }> = ({ rotulo, valor }) =
   </div>
 );
 
-const CameraCard: React.FC<{ item: CameraTelemetria; carregando: boolean }> = ({ item, carregando }) => {
+const CameraCard: React.FC<{
+  item: CameraTelemetria;
+  carregando: boolean;
+  onOpenVideo: (item: CameraTelemetria) => void;
+}> = ({ item, carregando, onOpenVideo }) => {
   const { camera, zona } = item;
   const leitura = zona?.ultima_leitura ?? null;
   const semZona = zona === null;
@@ -47,7 +54,18 @@ const CameraCard: React.FC<{ item: CameraTelemetria; carregando: boolean }> = ({
   const seloStatus = STATUS_FLUXO[statusFluxo];
 
   return (
-    <div className="rounded-xl border border-raiz-border-dark bg-raiz-section p-3.5 space-y-2.5">
+    <div
+      onClick={() => onOpenVideo(item)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpenVideo(item);
+        }
+      }}
+      className="group cursor-pointer rounded-xl border border-raiz-border-dark bg-raiz-section p-3.5 space-y-2.5 transition-colors hover:border-raiz-accent/50 hover:bg-raiz-section/80"
+    >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[11px] font-mono font-bold text-raiz-accent">
@@ -113,13 +131,57 @@ const CameraCard: React.FC<{ item: CameraTelemetria; carregando: boolean }> = ({
           )}
         </div>
       )}
+
+      <div className="pt-1 border-t border-raiz-border-dark flex items-center justify-between text-[11px] font-semibold text-raiz-accent group-hover:text-raiz-text-light">
+        <span className="inline-flex items-center gap-1.5">
+          <Video className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Analisar vídeo</span>
+        </span>
+        <span aria-hidden="true">→</span>
+      </div>
     </div>
   );
 };
 
+export interface CameraTelemetryPanelProps {
+  refreshSignal?: number;
+  onDataChanged?: () => void;
+}
+
 // Painel com a telemetria das 7 câmeras (4 de entrada e 3 de fluxo), lida da API.
-export const CameraTelemetryPanel: React.FC = () => {
+export const CameraTelemetryPanel: React.FC<CameraTelemetryPanelProps> = ({
+  refreshSignal = 0,
+  onDataChanged,
+}) => {
   const { cameras, loading, error, atualizadoEm, refetch } = useCameraTelemetry();
+  const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
+  const [dispatches, setDispatches] = useState<OperationalDispatchResponse[]>([]);
+  const selectedItem = cameras.find((c) => c.camera.id === selectedCameraId) ?? null;
+
+  const carregarDispatches = useCallback(async () => {
+    try {
+      const resp = await getDispatches();
+      setDispatches(resp.ordens);
+    } catch {
+      // Mantém lista atual caso falhe temporariamente
+    }
+  }, []);
+
+  useEffect(() => {
+    void carregarDispatches();
+  }, [carregarDispatches, refreshSignal]);
+
+  useEffect(() => {
+    if (refreshSignal > 0) {
+      refetch();
+    }
+  }, [refreshSignal, refetch]);
+
+  const handleSincronizado = () => {
+    refetch();
+    void carregarDispatches();
+    onDataChanged?.();
+  };
 
   return (
     <section className="space-y-3" aria-labelledby="cameras-titulo">
@@ -141,7 +203,7 @@ export const CameraTelemetryPanel: React.FC = () => {
           )}
           <button
             type="button"
-            onClick={refetch}
+            onClick={handleSincronizado}
             aria-label="Atualizar telemetria"
             title="Atualizar agora"
             className="rounded-lg border border-raiz-border-dark bg-raiz-section p-1.5 text-raiz-text-light/75 transition-colors hover:text-raiz-text-light"
@@ -163,9 +225,55 @@ export const CameraTelemetryPanel: React.FC = () => {
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {cameras.map((item) => (
-          <CameraCard key={item.camera.id} item={item} carregando={loading} />
+          <CameraCard
+            key={item.camera.id}
+            item={item}
+            carregando={loading}
+            onOpenVideo={(camItem) => setSelectedCameraId(camItem.camera.id)}
+          />
         ))}
       </div>
+
+      <CameraVideoModal
+        item={selectedItem}
+        onClose={() => setSelectedCameraId(null)}
+        onTelemetrySynced={handleSincronizado}
+      />
+
+      {dispatches.length > 0 && (
+        <div className="rounded-xl border border-rose-500/40 bg-raiz-section p-3.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-rose-300">
+              <Radio className="h-3.5 w-3.5" />
+              <span>Ordens de Despacho Ops ({dispatches.length})</span>
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            {dispatches.slice(-4).reverse().map((d) => (
+              <div
+                key={d.id}
+                className="rounded-lg border border-raiz-border-dark bg-raiz-dark px-3 py-2 text-xs flex items-start justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 font-mono text-[11px]">
+                    <span className="font-bold text-rose-300">#{d.id}</span>
+                    <span className="text-raiz-accent">{d.nome_zona ?? `Zona ${d.pdv_id}`}</span>
+                    <span className="rounded bg-rose-950/80 px-1.5 py-0.5 text-[10px] text-rose-300">
+                      {d.nivel_critico}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-raiz-text-light/75 truncate" title={d.sugestao_acao}>
+                    {d.sugestao_acao}
+                  </p>
+                </div>
+                <span className="shrink-0 rounded border border-amber-500/30 bg-amber-950/50 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                  {d.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </section>
   );
 };
