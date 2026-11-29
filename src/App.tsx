@@ -1,13 +1,16 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  RefreshCw,
-  Radio,
-  Plus,
   Bot,
-  Compass,
   Camera,
-  X
+  Compass,
+  Film,
+  LogIn,
+  Plus,
+  Radio,
+  RefreshCw,
+  Wifi,
+  X,
 } from 'lucide-react';
 import { InstagramavelCard } from './components/InstagramavelCard';
 import { Venue3DScene } from './components/Venue3DScene';
@@ -15,21 +18,45 @@ import { SinteseAcumulada } from './components/SinteseAcumulada';
 import { TerminalCLI } from './components/TerminalCLI';
 import { CameraTelemetryPanel } from './components/camera/CameraTelemetryPanel';
 import { ApiToast } from './components/ui/ApiToast';
+import { LoginModal } from './components/auth/LoginModal';
+import { PredicaoGargalosView } from './components/predicao/PredicaoGargalosView';
+import { DriveVideosView } from './components/DriveVideosView';
+import { useAuth } from './context/AuthContext';
 import { useOpsActions } from './hooks/useOpsActions';
 import { useHistoricoTelemetria } from './hooks/useHistoricoTelemetria';
+import { useRealtimeStream } from './hooks/useRealtimeStream';
+import {
+  getDropoffSummary,
+  getHealth,
+  getInstagramaveis,
+  getPdvStatus,
+  getReadinessHeatmap,
+  getSintese,
+  mensagemDeErro,
+  pingStatusPdvs,
+  postAcionarFluxo,
+  postCapturaInstagramavel,
+  postCriarAtracao,
+  postDespacho,
+  postModoLuzInstagramavel,
+  postSimularPico,
+  postToggleStatusInstagramavel,
+} from './services/venueApi';
 import { toZonaPublico } from './utils/publico';
-import { gerarAlertasPreditivos } from './utils/predicao';
-import { PredicaoGargalosView } from './components/predicao/PredicaoGargalosView';
-
-import { INITIAL_AUTOSSERVICO, INITIAL_INSTAGRAMAVEL, computeSinteseAcumulada } from './data/mockData';
-import type { AutosservicoItem, InstagramavelItem } from './types/venue';
+import type { InstagramavelItem, ModoIluminacao, SinteseAcumuladaData } from './types/venue';
+import type {
+  AnalyticsSummaryResponse,
+  PdvStatusItem,
+  ReadinessHeatmapResponse,
+} from './types/publico';
+import type { HealthResponse } from './types/ops';
 
 export interface ZoneData {
   id: string;
   name: string;
   x: number;
   z: number;
-  occupancy: number; 
+  occupancy: number;
   pessoas: number;
 }
 
@@ -43,322 +70,218 @@ export const ZONES_DATA: ZoneData[] = [
 ];
 
 export function getHeatmapColor(occupancy: number): string {
-  if (occupancy >= 85) return '#ef4444'; 
-  if (occupancy >= 50) return '#f59e0b'; 
-  return '#10b981';                     
+  if (occupancy >= 85) return '#ef4444';
+  if (occupancy >= 50) return '#f59e0b';
+  return '#10b981';
 }
 
+const SINTESE_VAZIA: SinteseAcumuladaData = {
+  eventoNome: 'Venue Intelligence / RaizEvento',
+  dataEvento: 'Carregando...',
+  tempoDecorridoHoras: 0,
+  publicoTotalEstimadoVenue: 1,
+  totalAtendimentosGerais: 0,
+  camerasMonitoradasAtivas: 0,
+  totalCapturasInstagramavel: 0,
+  alcanceTotalRedes: 0,
+  vazaoMediaAtendimentosPorMin: 0,
+  tempoMedioEsperaGlobalMin: 0,
+  satisfacaoGeralScore: 0,
+  camerasPorStatus: { operacional: 0, atencao: 0, critico: 0 },
+  instagramavelPorStatus: { ativo: 0, alta_procura: 0, limpeza: 0, pausado: 0 },
+  fluxoPorSetor: [],
+  fluxoHorario: [],
+  principaisAlertas: [],
+};
+
 export default function App() {
-  const [autos, setAutos] = useState<AutosservicoItem[]>(INITIAL_AUTOSSERVICO);
-  const [instas, setInstas] = useState<InstagramavelItem[]>(INITIAL_INSTAGRAMAVEL);
-  const [activeTab, setActiveTab] = useState<'tudo' | 'sintese' | 'instagramavel' | 'predicao' | 'mapa'>('tudo');
+  const { user, token } = useAuth();
+  const [zonas, setZonas] = useState<PdvStatusItem[]>([]);
+  const [instas, setInstas] = useState<InstagramavelItem[]>([]);
+  const [sintese, setSintese] = useState<SinteseAcumuladaData>(SINTESE_VAZIA);
+  const [readinessHeatmap, setReadinessHeatmap] = useState<ReadinessHeatmapResponse | null>(null);
+  const [dropoff, setDropoff] = useState<AnalyticsSummaryResponse | null>(null);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+
+  const [activeTab, setActiveTab] = useState<'tudo' | 'sintese' | 'instagramavel' | 'predicao' | 'videos'>('tudo');
   const [show3DMap, setShow3DMap] = useState(true);
   const [selectedAtracaoId, setSelectedAtracaoId] = useState<string | null>(null);
   const [filtroSetor, setFiltroSetor] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
+  const [showLoginModal, setShowLoginModal] = useState(false);
   const [autoRefreshInterval, setAutoRefreshInterval] = useState('10s');
-  const [lastUpdate, setLastUpdate] = useState('04:15:40');
-  const [pingLatency, setPingLatency] = useState(431);
+  const [lastUpdate, setLastUpdate] = useState('--:--:--');
+  const [pingLatency, setPingLatency] = useState<number>(0);
+  const [refreshSignal, setRefreshSignal] = useState(0);
+  const [acaoFeedback, setAcaoFeedback] = useState<{ tipo: 'ok' | 'erro' | 'info'; texto: string } | null>(null);
+
   const { ocupado, feedback, despachoOps, limparFeedback } = useOpsActions();
 
-  const [novoTipo, setNovoTipo] = useState<'autosservico' | 'instagramavel'>('autosservico');
   const [formNome, setFormNome] = useState('');
   const [formSetor, setFormSetor] = useState('Arena Principal');
-  const [formInsumoOuPatrocinador, setFormInsumoOuPatrocinador] = useState('');
+  const [formPatrocinador, setFormPatrocinador] = useState('');
 
-  // '5s' | '10s' | '30s' -> milissegundos (o select "Auto" agora controla o intervalo)
   const intervaloMs = (parseInt(autoRefreshInterval, 10) || 10) * 1000;
 
-  // Passo 6: Sincronização e Busca de Dados Reais do Backend
+  const carregarTudo = useCallback(async (signal?: AbortSignal) => {
+    const [
+      pingRes,
+      healthRes,
+      zonasRes,
+      instasRes,
+      sinteseRes,
+      readinessRes,
+      dropoffRes,
+    ] = await Promise.allSettled([
+      pingStatusPdvs(signal),
+      getHealth(signal),
+      getPdvStatus(signal),
+      getInstagramaveis(signal),
+      getSintese(signal),
+      getReadinessHeatmap(signal),
+      getDropoffSummary(signal),
+    ]);
+
+    if (signal?.aborted) return;
+
+    if (pingRes.status === 'fulfilled') setPingLatency(pingRes.value);
+    if (healthRes.status === 'fulfilled') setHealth(healthRes.value);
+    if (zonasRes.status === 'fulfilled') setZonas(zonasRes.value);
+    if (instasRes.status === 'fulfilled') setInstas(instasRes.value);
+    if (sinteseRes.status === 'fulfilled') setSintese(sinteseRes.value);
+    if (readinessRes.status === 'fulfilled') setReadinessHeatmap(readinessRes.value);
+    if (dropoffRes.status === 'fulfilled') setDropoff(dropoffRes.value);
+
+    setLastUpdate(new Date().toTimeString().split(' ')[0]);
+  }, []);
+
   useEffect(() => {
-    const fetchDadosBackend = async () => {
-      const startTime = performance.now();
-      try {
-        const response = await fetch('https://api-evento-ia.onrender.com/status-pdvs');
-        if (!response.ok) {
-          throw new Error(`Erro HTTP: ${response.status}`);
-        }
-        const data = await response.json();
-        
-        // Processa os dados recebidos utilizando a função toZonaPublico
-        if (Array.isArray(data) && data.length > 0) {
-          const dadosProcessados: AutosservicoItem[] = data.map((item, index) => {
-            const zonaPub = toZonaPublico(item);
-            const baseMock = INITIAL_AUTOSSERVICO[index] || INITIAL_AUTOSSERVICO[0];
-
-            return {
-              ...baseMock,
-              id: item.id || baseMock.id,
-              nome: item.nome || (zonaPub as any).nome || baseMock.nome,
-              pessoasNaFila: zonaPub.pessoas || baseMock.pessoasNaFila,
-              tempoEstimadoEsperaMin: (zonaPub as any).tempoEstimadoEsperaMin ?? baseMock.tempoEstimadoEsperaMin,
-              nivelAtualInsumo: zonaPub.ocupacaoPct !== undefined ? Math.max(0, baseMock.capacidadeTotalInsumo * (1 - zonaPub.ocupacaoPct / 100)) : baseMock.nivelAtualInsumo,
-            };
-          });
-
-          setAutos(dadosProcessados);
-        }
-
-        const endTime = performance.now();
-        setPingLatency(Math.round(endTime - startTime + 400));
-        setLastUpdate(new Date().toTimeString().split(' ')[0]);
-      } catch (error) {
-        console.error('Falha ao sincronizar com backend da IA, mantendo estado atual:', error);
-        setPingLatency(Math.floor(450 + Math.random() * 50));
-      }
+    const controller = new AbortController();
+    void carregarTudo(controller.signal);
+    const timer = setInterval(() => {
+      if (!document.hidden) void carregarTudo(controller.signal);
+    }, intervaloMs);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
     };
+  }, [carregarTudo, intervaloMs, token]);
 
-    fetchDadosBackend();
-    const timerInterval = setInterval(fetchDadosBackend, intervaloMs);
+  const handleEventoTempoReal = useCallback(() => {
+    setRefreshSignal((n) => n + 1);
+    void carregarTudo();
+  }, [carregarTudo]);
 
-    return () => clearInterval(timerInterval);
-  }, [intervaloMs]);
+  const { conectadoWs } = useRealtimeStream(token, handleEventoTempoReal);
 
-  // Histórico do tempo de espera por atração, usado pela IA preditiva
+  // Histórico do tempo de espera por zona real e atração instagramável, usado pela regressão linear
   const metricasEspera = useMemo(() => {
     const m: Record<string, number> = {};
-    autos.forEach((a) => { m[a.id] = a.tempoEstimadoEsperaMin; });
-    instas.forEach((i) => { m[i.id] = i.tempoEsperaMin; });
+    zonas.forEach((z) => {
+      m[`zona-${z.id}`] = Number(((z.ultima_leitura?.tempo_espera_seg ?? 0) / 60).toFixed(2));
+    });
+    instas.forEach((i) => {
+      m[i.id] = i.tempoEsperaMin;
+    });
     return m;
-  }, [autos, instas]);
+  }, [zonas, instas]);
 
-  const { historico, versao } = useHistoricoTelemetria(metricasEspera, intervaloMs);
+  const { historico } = useHistoricoTelemetria(metricasEspera, intervaloMs);
+  const zonasPublico = useMemo(() => zonas.map(toZonaPublico), [zonas]);
 
-  // `versao` muda a cada nova amostra; é ela que faz a previsão ser recalculada,
-  // porque `historico` é um Map mutável (mesma referência entre renders).
-  const alertasPreditivos = useMemo(
-    () => gerarAlertasPreditivos(autos, instas, historico),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [autos, instas, historico, versao],
-  );
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      const now = new Date();
-      setLastUpdate(now.toTimeString().split(' ')[0]);
-      setPingLatency(Math.floor(410 + Math.random() * 40));
-    }, intervaloMs);
-    return () => clearInterval(timer);
-  }, [intervaloMs]);
-
-  const sinteseBase = computeSinteseAcumulada(autos, instas);
-  const idsAutosservico = new Set(autos.map((auto) => auto.id));
-  const alertasFocadosEmFluxo = [...alertasPreditivos, ...sinteseBase.principaisAlertas].filter((alerta) => {
-    const atracaoId = alerta.atracaoId ?? '';
-    const ligadoAUmTotem = idsAutosservico.has(atracaoId) || atracaoId.startsWith('aut-');
-    const previsaoDeTotem = alerta.id.startsWith('pred-aut-');
-    return !ligadoAUmTotem && !previsaoDeTotem;
-  });
-  const sinteseData = {
-    ...sinteseBase,
-    principaisAlertas: alertasFocadosEmFluxo,
-  };
-  const handleReabastecer = (id: string) => {
-    setAutos((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        return {
-          ...item,
-          nivelAtualInsumo: item.capacidadeTotalInsumo,
-          nivelCopos: item.capacidadeCopos,
-          status: 'operacional',
-          pessoasNaFila: Math.max(1, Math.floor(item.pessoasNaFila / 2)),
-          tempoEstimadoEsperaMin: Number(
-            ((Math.max(1, Math.floor(item.pessoasNaFila / 2)) * item.tempoMedioAtendimentoSegundos) / 60).toFixed(1),
-          ),
-          ultimoAbastecimento: 'Agora mesmo',
-        };
-      })
-    );
+  const handleRegistrarCaptura = async (id: string) => {
+    try {
+      const atualizado = await postCapturaInstagramavel(id);
+      setInstas((prev) => prev.map((item) => (item.id === id ? atualizado : item)));
+      void carregarTudo();
+    } catch (err) {
+      setAcaoFeedback({ tipo: 'erro', texto: mensagemDeErro(err) });
+    }
   };
 
-  const handleRegistrarCaptura = (id: string) => {
-    setInstas((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        const novasCapturas = item.capturasTotais + 1;
-        const novosShares = item.compartilhamentosSociaisEstimados + 1;
-        const novoAlcance = item.alcanceEstimadoRedes + 120;
-        return {
-          ...item,
-          capturasTotais: novasCapturas,
-          compartilhamentosSociaisEstimados: novosShares,
-          alcanceEstimadoRedes: novoAlcance,
-          status: item.pessoasNaFila > 12 ? 'alta_procura' : item.status,
-        };
-      })
-    );
+  const handleMudarModoLuz = async (id: string, modo: ModoIluminacao) => {
+    try {
+      const atualizado = await postModoLuzInstagramavel(id, modo);
+      setInstas((prev) => prev.map((item) => (item.id === id ? atualizado : item)));
+    } catch (err) {
+      setAcaoFeedback({ tipo: 'erro', texto: mensagemDeErro(err) });
+    }
   };
 
-  const handleMudarModoLuz = (id: string, modo: InstagramavelItem['iluminacaoCenica']['modo']) => {
-    setInstas((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        const cores: Record<string, string> = {
-          'Neon Pulsar': '#10b981',
-          'Cyber Glow': '#ef4444',
-          'Golden Hour': '#f59e0b',
-          'Studio Spotlight': '#a855f7',
-        };
-        return {
-          ...item,
-          iluminacaoCenica: {
-            ...item.iluminacaoCenica,
-            modo,
-            corPrincipal: cores[modo] || item.iluminacaoCenica.corPrincipal,
-          },
-        };
-      })
-    );
+  const handleAlternarStatusInsta = async (id: string) => {
+    try {
+      const atualizado = await postToggleStatusInstagramavel(id);
+      setInstas((prev) => prev.map((item) => (item.id === id ? atualizado : item)));
+    } catch (err) {
+      setAcaoFeedback({ tipo: 'erro', texto: mensagemDeErro(err) });
+    }
   };
 
-  const handleAlternarStatusInsta = (id: string) => {
-    setInstas((prev) =>
-      prev.map((item) => {
-        if (item.id !== id) return item;
-        return {
-          ...item,
-          status: item.status === 'pausado' ? 'ativo' : 'pausado',
-        };
-      })
-    );
+  const handleSimularPicoDeFluxo = async () => {
+    try {
+      const resp = await postSimularPico();
+      setAcaoFeedback({ tipo: 'ok', texto: resp.mensagem });
+      setRefreshSignal((n) => n + 1);
+      await carregarTudo();
+    } catch (err) {
+      setAcaoFeedback({ tipo: 'erro', texto: mensagemDeErro(err) });
+    }
   };
 
-  const handleSimularPicoDeFluxo = () => {
-    setAutos((prev) =>
-      prev.map((a) => {
-        const novaFila = a.pessoasNaFila + 4;
-        return {
-          ...a,
-          transacoesAcumuladas: a.transacoesAcumuladas + 25,
-          receitaTotal: a.receitaTotal + 25 * a.ticketMedio,
-          nivelAtualInsumo: Math.max(10, a.nivelAtualInsumo - 12),
-          pessoasNaFila: novaFila,
-          tempoEstimadoEsperaMin: Number(((novaFila * a.tempoMedioAtendimentoSegundos) / 60).toFixed(1)),
-        };
-      })
-    );
-    setInstas((prev) =>
-      prev.map((i) => {
-        const novaFila = i.pessoasNaFila + 5;
-        const minPorPessoa = i.pessoasNaFila > 0 ? i.tempoEsperaMin / i.pessoasNaFila : 0.6;
-        return {
-          ...i,
-          capturasTotais: i.capturasTotais + 40,
-          compartilhamentosSociaisEstimados: i.compartilhamentosSociaisEstimados + 32,
-          alcanceEstimadoRedes: i.alcanceEstimadoRedes + 5400,
-          pessoasNaFila: novaFila,
-          tempoEsperaMin: Number((novaFila * minPorPessoa).toFixed(1)),
-          status: 'alta_procura',
-        };
-      })
-    );
-  };
-
-  const handleExecutarAcaoSugerida = (alertaId: string, atracaoId?: string) => {
-    if (alertaId.startsWith('pred-')) {
-      if (atracaoId?.startsWith('aut-')) {
-        handleReabastecer(atracaoId);
-      } else if (atracaoId) {
-        setInstas((prev) =>
-          prev.map((i) =>
-            i.id === atracaoId
-              ? {
-                  ...i,
-                  pessoasNaFila: Math.max(1, Math.floor(i.pessoasNaFila / 2)),
-                  tempoEsperaMin: Number(Math.max(1, i.tempoEsperaMin / 2).toFixed(1)),
-                  status: 'ativo',
-                }
-              : i
-          )
-        );
+  const handleExecutarAcaoSugerida = async (alertaId: string, atracaoId?: string | null) => {
+    try {
+      if (atracaoId === 'cam-fluxo-01' || alertaId === 'al-1') {
+        await postDespacho({
+          pdv_id: 5,
+          nivel_critico: 'CRITICO',
+          sugestao_acao: 'Abrir 2 faixas extras e redirecionar fluxo pelo Perímetro Leste',
+        });
       }
+      const resp = await postAcionarFluxo({
+        alerta_id: 'PRED-9921',
+        acao_executada: 'ACIONAR_DUAS_FILAS_ADICIONAIS',
+        setor: atracaoId || 'Arena Principal',
+      });
+      setAcaoFeedback({
+        tipo: 'ok',
+        texto: `Ação ${resp.acao_executada} registrada (${resp.status_operacional_evento}).`,
+      });
+      setRefreshSignal((n) => n + 1);
+      await carregarTudo();
+    } catch (err) {
+      setAcaoFeedback({ tipo: 'erro', texto: mensagemDeErro(err) });
+    }
+  };
+
+  const handleCriarAtracao = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (formNome.trim().length < 2) {
+      setAcaoFeedback({ tipo: 'erro', texto: 'Informe pelo menos 2 caracteres para o nome da atração.' });
       return;
     }
 
-    if (alertaId === 'al-1' || atracaoId === 'aut-02') {
-      handleReabastecer('aut-02');
-    } else if (alertaId === 'al-2' || atracaoId === 'inst-01') {
-      setInstas((prev) =>
-        prev.map((i) =>
-          i.id === 'inst-01'
-            ? { ...i, pessoasNaFila: 6, tempoEsperaMin: 3.2, status: 'ativo' }
-            : i
-        )
-      );
-    }
-  };
-
-  const handleCriarAtracao = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formNome.trim()) return;
-
-    if (novoTipo === 'autosservico') {
-      const novoAuto: AutosservicoItem = {
-        id: `aut-${Date.now()}`,
-        codigo: `AUT-${autos.length + 1}`,
-        nome: formNome,
-        tipoInsumo: formInsumoOuPatrocinador || 'Chopp Artesanal',
+    try {
+      const novo = await postCriarAtracao({
+        tipo: 'instagramavel',
+        nome: formNome.trim(),
         setor: formSetor,
-        status: 'operacional',
-        capacidadeTotalInsumo: 300,
-        nivelAtualInsumo: 300,
-        unidadeMedida: 'L',
-        capacidadeCopos: 400,
-        nivelCopos: 400,
-        transacoesAcumuladas: 0,
-        receitaTotal: 0,
-        ticketMedio: 35.0,
-        tempoMedioAtendimentoSegundos: 25,
-        pessoasNaFila: 1,
-        tempoEstimadoEsperaMin: 0.5,
-        temperaturaC: 2.5,
-        pressaoPsi: 13.5,
-        posicao3D: [autos.length * 2 - 4, 0, autos.length * 2 - 3],
-        ultimoAbastecimento: 'Agora',
-        consumoPorHora: [
-          { hora: '20h', transacoes: 0, receita: 0 },
-          { hora: '21h', transacoes: 0, receita: 0 },
-          { hora: '22h', transacoes: 0, receita: 0 },
-        ],
-      };
-      setAutos([...autos, novoAuto]);
-    } else {
-      const novoInsta: InstagramavelItem = {
-        id: `inst-${Date.now()}`,
-        codigo: `INSTA-${instas.length + 1}`,
-        nome: formNome,
-        patrocinador: formInsumoOuPatrocinador || 'Marca Parceira',
-        categoriaCenario: 'Instalação Visual Iluminada',
-        setor: formSetor,
-        status: 'ativo',
-        capturasTotais: 0,
-        compartilhamentosSociaisEstimados: 0,
-        alcanceEstimadoRedes: 0,
-        tempoPermanenciaMedioSegundos: 75,
-        avaliacaoMedia: 5.0,
-        npsScore: 92,
-        pessoasNaFila: 0,
-        tempoEsperaMin: 0,
-        iluminacaoCenica: {
-          modo: 'Neon Pulsar',
-          corPrincipal: '#ec4899',
-          intensidadePct: 90,
-        },
-        posicao3D: [instas.length * 2 - 3, 0, -(instas.length * 2 - 2)],
-        hashtagsPrincipais: ['#Festival2026', `#${formNome.replace(/\s+/g, '')}`],
-        fotosRecentes: [],
-      };
-      setInstas([...instas, novoInsta]);
+        patrocinador: formPatrocinador.trim() || null,
+      });
+      setInstas((prev) => [...prev, novo]);
+      setFormNome('');
+      setFormPatrocinador('');
+      setShowAddModal(false);
+      setAcaoFeedback({ tipo: 'ok', texto: `Atração "${novo.nome}" cadastrada na API.` });
+      void carregarTudo();
+    } catch (err) {
+      setAcaoFeedback({ tipo: 'erro', texto: mensagemDeErro(err) });
     }
-
-    setFormNome('');
-    setFormInsumoOuPatrocinador('');
-    setShowAddModal(false);
   };
 
   const filteredInstas = filtroSetor ? instas.filter((i) => i.setor === filtroSetor) : instas;
+  const statusEvento = health?.status_operacional_evento ?? 'ESTAVEL';
+  const toastAtivo = feedback ?? acaoFeedback;
 
   return (
     <div className="min-h-screen bg-raiz-dark text-raiz-text-light font-sans antialiased pb-16 selection:bg-raiz-accent selection:text-raiz-text-dark">
@@ -378,16 +301,31 @@ export default function App() {
                 <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-raiz-accent/10 border border-raiz-accent/40 text-raiz-accent">
                   RAÍZ
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-raiz-accent/10 border border-raiz-accent/40 text-raiz-accent">
-                  <span className="w-2 h-2 rounded-full bg-raiz-accent inline-block animate-pulse" />
-                  <span>NORMAL</span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                    statusEvento === 'ACAO_EM_ANDAMENTO'
+                      ? 'bg-amber-950/80 border-amber-500/40 text-amber-300'
+                      : 'bg-raiz-accent/10 border-raiz-accent/40 text-raiz-accent'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full inline-block animate-pulse ${
+                      statusEvento === 'ACAO_EM_ANDAMENTO' ? 'bg-amber-400' : 'bg-raiz-accent'
+                    }`}
+                  />
+                  <span>{statusEvento === 'ACAO_EM_ANDAMENTO' ? 'Ação em andamento' : 'Estável'}</span>
                 </span>
               </div>
 
               <div className="flex items-center gap-2 text-[11px] text-raiz-text-light/75 font-mono mt-0.5 flex-wrap">
-                <span>Gateway: api-evento-ia.onrender.com</span>
+                <span>Conexão com a API</span>
                 <span className="text-raiz-text-light/55">·</span>
                 <span className="text-raiz-accent font-bold">{pingLatency}ms</span>
+                <span className="text-raiz-text-light/55">·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Wifi className={`h-3 w-3 ${conectadoWs ? 'text-raiz-accent' : 'text-raiz-text-light/55'}`} />
+                  <span>{conectadoWs ? 'Tempo Real ativo' : 'Atualização periódica'}</span>
+                </span>
                 <span className="text-raiz-text-light/55">·</span>
                 <span>Atualizado às {lastUpdate}</span>
               </div>
@@ -395,7 +333,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="flex items-center px-2.5 py-1.5 rounded-lg bg-raiz-section border border-raiz-border-dark text-xs text-raiz-text-light/75 font-mono">
+            <div className="flex items-center px-2.5 py-1.5 rounded-lg bg-raiz-dark border border-raiz-border-dark text-xs text-raiz-text-light/75 font-mono">
               <span className="text-raiz-text-light/75 mr-1">Auto:</span>
               <select
                 value={autoRefreshInterval}
@@ -409,18 +347,24 @@ export default function App() {
             </div>
 
             <button
+              type="button"
               onClick={() => {
-                setLastUpdate(new Date().toTimeString().split(' ')[0]);
-                setPingLatency(Math.floor(410 + Math.random() * 30));
+                setRefreshSignal((n) => n + 1);
+                void carregarTudo();
               }}
-              className="p-2 rounded-lg bg-raiz-section border border-raiz-border-dark text-raiz-text-light/75 hover:text-raiz-text-light transition-colors"
+              className="p-2 rounded-lg bg-raiz-dark border border-raiz-border-dark text-raiz-text-light/75 hover:text-raiz-text-light transition-colors"
               title="Sincronizar telemetria"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
 
             <button
-              onClick={() => void despachoOps()}
+              type="button"
+              onClick={async () => {
+                await despachoOps();
+                setRefreshSignal((n) => n + 1);
+                void carregarTudo();
+              }}
               disabled={ocupado === 'despacho'}
               title="Registra uma intervenção na API para a zona mais crítica"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-950/40 border border-rose-500/60 text-rose-300 text-xs font-semibold hover:bg-rose-900/40 transition-colors active:scale-95 disabled:opacity-60 disabled:cursor-wait"
@@ -430,6 +374,7 @@ export default function App() {
             </button>
 
             <button
+              type="button"
               onClick={() => setShowTerminal(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-raiz-accent hover:bg-raiz-accent/90 text-raiz-text-dark text-xs font-black transition-all shadow-md shadow-raiz-accent/20 active:scale-95"
             >
@@ -438,11 +383,22 @@ export default function App() {
             </button>
 
             <button
+              type="button"
               onClick={() => setShowAddModal(true)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-raiz-section border border-raiz-accent/40 text-raiz-accent text-xs font-bold hover:bg-raiz-section transition-colors"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-raiz-dark border border-raiz-accent/40 text-raiz-accent text-xs font-bold hover:bg-raiz-accent/10 transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Atração</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowLoginModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-raiz-dark border border-raiz-border-dark text-raiz-text-light text-xs font-semibold hover:border-raiz-accent/50 hover:text-raiz-accent transition-colors"
+              title="Entrar ou trocar perfil de acesso"
+            >
+              <LogIn className="w-3.5 h-3.5 text-raiz-accent" />
+              <span>Login ({user?.role ?? 'admin'})</span>
             </button>
           </div>
         </div>
@@ -452,26 +408,37 @@ export default function App() {
           <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 overflow-x-auto py-2">
             <div className="flex items-center gap-2 sm:gap-4 shrink-0 text-xs">
               <button
+                type="button"
                 onClick={() => setActiveTab('tudo')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${activeTab === 'tudo' ? 'text-raiz-accent font-bold bg-raiz-section border border-raiz-accent/40' : 'text-raiz-text-light/75 hover:text-raiz-text-light'
-                  }`}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${
+                  activeTab === 'tudo'
+                    ? 'text-raiz-accent font-bold bg-raiz-section border border-raiz-accent/40'
+                    : 'text-raiz-text-light/75 hover:text-raiz-text-light'
+                }`}
               >
-                <span>Mapa & Arena</span>
+                <span>Mapa &amp; Arena</span>
               </button>
 
               <button
-                onClick={() => setActiveTab('instagramavel')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${activeTab === 'instagramavel' ? 'text-raiz-accent font-bold bg-raiz-accent/10 border border-raiz-accent/40' : 'text-raiz-text-light/75 hover:text-raiz-text-light'
-                  }`}
+                type="button"
+                onClick={() => setActiveTab('predicao')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${
+                  activeTab === 'predicao'
+                    ? 'text-raiz-accent font-bold bg-raiz-accent/10 border border-raiz-accent/40'
+                    : 'text-raiz-text-light/75 hover:text-raiz-text-light'
+                }`}
               >
                 <Bot className="w-3.5 h-3.5 text-raiz-accent" />
                 <span>Predições de Gargalos (IA)</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => setActiveTab('instagramavel')}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${
-                  activeTab === 'instagramavel' ? 'text-raiz-accent font-bold bg-raiz-accent/10 border border-raiz-accent/40' : 'text-raiz-text-light/75 hover:text-raiz-text-light'
+                  activeTab === 'instagramavel'
+                    ? 'text-raiz-accent font-bold bg-raiz-accent/10 border border-raiz-accent/40'
+                    : 'text-raiz-text-light/75 hover:text-raiz-text-light'
                 }`}
               >
                 <Camera className="w-3.5 h-3.5 text-raiz-accent" />
@@ -479,15 +446,33 @@ export default function App() {
               </button>
 
               <button
+                type="button"
                 onClick={() => setActiveTab('sintese')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${activeTab === 'sintese' ? 'text-raiz-accent font-bold bg-raiz-section border border-raiz-accent/40' : 'text-raiz-text-light/75 hover:text-raiz-text-light'
-                  }`}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${
+                  activeTab === 'sintese'
+                    ? 'text-raiz-accent font-bold bg-raiz-section border border-raiz-accent/40'
+                    : 'text-raiz-text-light/75 hover:text-raiz-text-light'
+                }`}
               >
                 <span>Síntese Acumulada</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('videos')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${
+                  activeTab === 'videos'
+                    ? 'text-raiz-accent font-bold bg-raiz-section border border-raiz-accent/40'
+                    : 'text-raiz-text-light/75 hover:text-raiz-text-light'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5 text-raiz-accent" />
+                <span>Vídeos em Nuvem</span>
               </button>
             </div>
 
             <button
+              type="button"
               onClick={() => setShowTerminal(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-raiz-section border border-raiz-accent/40 text-raiz-accent text-xs font-mono font-bold hover:bg-raiz-accent/10 transition-colors shrink-0"
             >
@@ -500,22 +485,29 @@ export default function App() {
 
       {/* Main Container */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
-        <ApiToast feedback={feedback} onClose={limparFeedback} />
+        <ApiToast
+          feedback={toastAtivo}
+          onClose={() => {
+            limparFeedback();
+            setAcaoFeedback(null);
+          }}
+        />
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1 border-b border-raiz-border-dark">
           <div>
             <h2 className="text-base sm:text-lg font-mono font-bold text-raiz-accent flex items-center gap-2">
               <span>{'>_'}</span>
-              <span>Terminal Operacional & Execução de Diagnóstico</span>
+              <span>Terminal Operacional &amp; Execução de Diagnóstico</span>
             </h2>
             <p className="text-xs text-raiz-text-light/75 mt-0.5">
-              Execução direta do script CLI com exibição detalhada de telemetria, integridade e logs em tempo real.
+              Painel conectado em tempo real à API FastAPI para leitura espacial, câmeras e ações táticas.
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setShow3DMap(!show3DMap)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-raiz-accent bg-raiz-section border border-raiz-border-dark hover:bg-raiz-section rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-raiz-accent bg-raiz-section border border-raiz-border-dark hover:bg-raiz-section/80 rounded-lg transition-colors whitespace-nowrap"
             >
               <Compass className="w-3.5 h-3.5 text-raiz-accent" />
               <span>{show3DMap ? 'Ocultar Arena 3D' : 'Exibir Arena 3D'}</span>
@@ -524,10 +516,10 @@ export default function App() {
         </div>
 
         {/* 3D Scene Viewport */}
-        {show3DMap && (
+        {show3DMap && activeTab === 'tudo' && (
           <div className="animate-in fade-in duration-300">
             <Venue3DScene
-              autos={autos}
+              autos={[]}
               instas={instas}
               selectedId={selectedAtracaoId}
               onSelectAtracao={(id) => setSelectedAtracaoId(id)}
@@ -538,7 +530,12 @@ export default function App() {
         {/* Telemetria das 7 câmeras (dados da API) */}
         {activeTab === 'tudo' && (
           <div className="animate-in fade-in duration-200">
-            <CameraTelemetryPanel />
+            <CameraTelemetryPanel
+              refreshSignal={refreshSignal}
+              onDataChanged={() => {
+                void carregarTudo();
+              }}
+            />
           </div>
         )}
 
@@ -546,11 +543,16 @@ export default function App() {
         {(activeTab === 'tudo' || activeTab === 'sintese') && (
           <div className="animate-in fade-in duration-200">
             <SinteseAcumulada
-              data={sinteseData}
+              data={sintese}
+              dropoff={dropoff}
+              readinessHeatmap={readinessHeatmap}
+              zonasPublico={zonasPublico}
               setorAtivo={filtroSetor}
               onFiltrarSetor={(s) => setFiltroSetor(s)}
-              onSimularPicoDeFluxo={handleSimularPicoDeFluxo}
-              onExecutarAcaoSugerida={handleExecutarAcaoSugerida}
+              onSimularPicoDeFluxo={() => void handleSimularPicoDeFluxo()}
+              onExecutarAcaoSugerida={(alertaId, atracaoId) =>
+                void handleExecutarAcaoSugerida(alertaId, atracaoId)
+              }
             />
           </div>
         )}
@@ -558,9 +560,20 @@ export default function App() {
         {/* Seção: Predição de Gargalos (IA) */}
         {activeTab === 'predicao' && (
           <div className="animate-in fade-in duration-200">
-            <PredicaoGargalosView autos={autos} instas={instas} historico={historico} />
+            <PredicaoGargalosView
+              zonas={zonas}
+              instas={instas}
+              historico={historico}
+              onAcaoExecutada={() => {
+                setRefreshSignal((n) => n + 1);
+                void carregarTudo();
+              }}
+            />
           </div>
         )}
+
+        {/* Seção: Vídeos em Nuvem */}
+        {activeTab === 'videos' && <DriveVideosView />}
 
         {/* Seção 3: Pontos Instagramáveis */}
         {(activeTab === 'tudo' || activeTab === 'instagramavel') && (
@@ -569,7 +582,7 @@ export default function App() {
               <div>
                 <h2 className="text-base sm:text-lg font-bold text-raiz-text-light flex items-center gap-2">
                   <Camera className="w-5 h-5 text-raiz-accent" />
-                  <span>Pontos Instagramáveis & Ativações de Marca</span>
+                  <span>Pontos Instagramáveis &amp; Ativações de Marca</span>
                 </h2>
                 <p className="text-xs text-raiz-text-light/75">
                   Engajamento social, contagem de fotos, controle de iluminação cenográfica e satisfação.
@@ -586,11 +599,12 @@ export default function App() {
                   key={item.id}
                   item={item}
                   isSelected={selectedAtracaoId === item.id}
-                  onRegistrarCaptura={handleRegistrarCaptura}
-                  onMudarModoLuz={handleMudarModoLuz}
-                  onAlternarStatus={handleAlternarStatusInsta}
+                  onRegistrarCaptura={(id) => void handleRegistrarCaptura(id)}
+                  onMudarModoLuz={(id, modo) => void handleMudarModoLuz(id, modo)}
+                  onAlternarStatus={(id) => void handleAlternarStatusInsta(id)}
                   onSelectIn3D={(id) => {
                     setSelectedAtracaoId(id);
+                    setActiveTab('tudo');
                     setShow3DMap(true);
                   }}
                 />
@@ -605,15 +619,17 @@ export default function App() {
         isOpen={showTerminal}
         onClose={() => setShowTerminal(false)}
         onRunAction={(action) => {
-          if (action === 'repor-tudo') {
-            autos.forEach((a) => handleReabastecer(a.id));
-          } else if (action === 'aliviar-filas') {
-            handleExecutarAcaoSugerida('al-2');
-          } else if (action === 'pico') {
-            handleSimularPicoDeFluxo();
+          if (action === 'aliviar-filas') {
+            void handleExecutarAcaoSugerida('al-2', 'inst-01');
+          } else {
+            setRefreshSignal((n) => n + 1);
+            void carregarTudo();
           }
         }}
       />
+
+      {/* Modal de Login */}
+      <LoginModal isOpen={showLoginModal} onClose={() => setShowLoginModal(false)} />
 
       {/* Modal para Cadastro de Nova Atração */}
       {showAddModal && (
@@ -624,6 +640,7 @@ export default function App() {
                 Cadastrar Nova Atração no Venue
               </h3>
               <button
+                type="button"
                 onClick={() => setShowAddModal(false)}
                 className="p-1 text-raiz-text-light/75 hover:text-raiz-text-light rounded-lg"
               >
@@ -631,46 +648,19 @@ export default function App() {
               </button>
             </div>
 
-            <form onSubmit={handleCriarAtracao} className="mt-4 space-y-4">
-              <div>
-                <label className="text-xs font-semibold text-raiz-text-light/75 block mb-1.5">
-                  Tipo de Atração
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setNovoTipo('autosservico')}
-                    className={`py-2 px-3 text-xs font-bold rounded-lg border text-center transition-colors ${novoTipo === 'autosservico'
-                        ? 'border-raiz-accent/40 bg-raiz-accent/10 text-raiz-accent'
-                        : 'border-raiz-border-dark text-raiz-text-light/75 hover:bg-raiz-dark'
-                      }`}
-                  >
-                    Totem Autosserviço
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNovoTipo('instagramavel')}
-                    className={`py-2 px-3 text-xs font-bold rounded-lg border text-center transition-colors ${novoTipo === 'instagramavel'
-                        ? 'border-raiz-accent/40 bg-raiz-accent/10 text-raiz-accent'
-                        : 'border-raiz-border-dark text-raiz-text-light/75 hover:bg-raiz-dark'
-                      }`}
-                  >
-                    Ponto Instagramável
-                  </button>
-                </div>
-              </div>
-
+            <form onSubmit={(e) => void handleCriarAtracao(e)} className="mt-4 space-y-4">
               <div>
                 <label className="text-xs font-semibold text-raiz-text-light/75 block mb-1">
-                  Nome da Atração
+                  Nome da Atração Instagramável
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder={novoTipo === 'autosservico' ? 'Ex: Beer Wall 05 - Pilsen Express' : 'Ex: Espelho de Neon Red Bull'}
+                  minLength={2}
+                  placeholder="Ex: Espelho de Neon Red Bull"
                   value={formNome}
                   onChange={(e) => setFormNome(e.target.value)}
-                  className="w-full text-xs px-3 py-2 border border-raiz-border-dark bg-raiz-dark text-raiz-text-light rounded-lg focus:outline-none focus:ring-2 focus:ring-raiz-accent/30 focus:border-raiz-accent/40"
+                  className="w-full text-xs px-3 py-2 border border-raiz-border-dark bg-raiz-section text-raiz-text-light rounded-lg focus:outline-none focus:ring-2 focus:ring-raiz-accent/30 focus:border-raiz-accent/40"
                 />
               </div>
 
@@ -681,7 +671,7 @@ export default function App() {
                 <select
                   value={formSetor}
                   onChange={(e) => setFormSetor(e.target.value)}
-                  className="w-full text-xs px-3 py-2 border border-raiz-border-dark bg-raiz-dark text-raiz-text-light rounded-lg focus:outline-none focus:ring-2 focus:ring-raiz-accent/30 focus:border-raiz-accent/40"
+                  className="w-full text-xs px-3 py-2 border border-raiz-border-dark bg-raiz-section text-raiz-text-light rounded-lg focus:outline-none focus:ring-2 focus:ring-raiz-accent/30 focus:border-raiz-accent/40"
                 >
                   <option value="Arena Principal">Arena Principal</option>
                   <option value="Palco Sunset">Palco Sunset</option>
@@ -692,14 +682,14 @@ export default function App() {
 
               <div>
                 <label className="text-xs font-semibold text-raiz-text-light/75 block mb-1">
-                  {novoTipo === 'autosservico' ? 'Tipo de Insumo / Produto' : 'Marca / Patrocinador Vinculado'}
+                  Marca / Patrocinador Vinculado
                 </label>
                 <input
                   type="text"
-                  placeholder={novoTipo === 'autosservico' ? 'Ex: Chopp IPA 500ml' : 'Ex: Spotify, Itaú, Heineken'}
-                  value={formInsumoOuPatrocinador}
-                  onChange={(e) => setFormInsumoOuPatrocinador(e.target.value)}
-                  className="w-full text-xs px-3 py-2 border border-raiz-border-dark bg-raiz-dark text-raiz-text-light rounded-lg focus:outline-none focus:ring-2 focus:ring-raiz-accent/30 focus:border-raiz-accent/40"
+                  placeholder="Ex: Spotify, Itaú, Heineken"
+                  value={formPatrocinador}
+                  onChange={(e) => setFormPatrocinador(e.target.value)}
+                  className="w-full text-xs px-3 py-2 border border-raiz-border-dark bg-raiz-section text-raiz-text-light rounded-lg focus:outline-none focus:ring-2 focus:ring-raiz-accent/30 focus:border-raiz-accent/40"
                 />
               </div>
 
