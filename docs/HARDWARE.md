@@ -1,69 +1,46 @@
-# Documentação de Hardware e Arquitetura - Venue Intelligence
+# Representação de câmeras e hardware no Frontend
 
-Este documento detalha o inventário de hardware, o fluxo de dados, os modos de degradação e as especificações técnicas da plataforma Venue Intelligence.
+Este documento descreve o que está cadastrado no código do Frontend enviado. A lista abaixo é uma configuração visual usada pelo dashboard; não é um inventário de equipamentos físicos instalados.
 
----
+## 1. Câmeras representadas na interface
 
-## 1. Inventário das Câmeras
-*Extraído diretamente de `HARDWARE_CAMERAS` no código-fonte.*
+A lista está definida em `src/components/Venue3DScene.tsx`, na constante `HARDWARE_CAMERAS`.
 
-| Código da Câmera | Nome / Descrição | Setor / Localização | FPS Padrão | Posição no Ambiente (3D) | Status da Métrica |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **CAM-ENT-01** | Câmera de Acesso Portão A | Acesso / Perímetro Norte | 30 FPS | Coordenadas 3D (Setor Norte) | Simulada (Fixa) |
-| **CAM-ENT-02** | Câmera de Acesso VIP | Acesso / VIP | 30 FPS | Coordenadas 3D (Setor Norte) | Simulada (Fixa) |
-| **CAM-ENT-03** | Câmera de Acesso Geral | Acesso / Geral | 30 FPS | Coordenadas 3D (Setor Norte) | Simulada (Fixa) |
-| **CAM-ENT-04** | Câmera de Acesso Leste | Acesso / Leste | 30 FPS | Coordenadas 3D (Setor Norte) | Simulada (Fixa) |
-| **CAM-FLUXO-01** | Controlo de Acesso & Densidade Oeste | Controlo de Acesso & Densidade Oeste | 60 FPS | Coordenadas 3D (Setor Oeste) | Simulada (Fixa) |
-| **CAM-FLUXO-02** | Controlo de Acesso & Densidade Central | Controlo de Acesso & Densidade Central | 60 FPS | Coordenadas 3D (Setor Central) | Simulada (Fixa) |
-| **CAM-FLUXO-03** | Controlo de Acesso & Densidade Leste | Controlo de Acesso & Densidade Leste | 60 FPS | Coordenadas 3D (Setor Leste) | Simulada (Fixa) |
+| Código | Nome exibido | Setor | FPS configurado na interface |
+|---|---|---|---:|
+| CAM-ENT-01 | Entrada Portão A (Perímetro Norte) | Acesso / Perímetro Norte | 30 |
+| CAM-ENT-02 | Entrada Catracas VIP | Acesso / VIP | 30 |
+| CAM-ENT-03 | Entrada Pista Principal | Acesso / Geral | 30 |
+| CAM-ENT-04 | Entrada Perímetro Leste | Acesso / Leste | 30 |
+| CAM-FLUXO-01 | Controlo de Acesso & Densidade Oeste | Setor Oeste | 60 |
+| CAM-FLUXO-02 | Controlo de Acesso & Densidade Central | Setor Central | 60 |
+| CAM-FLUXO-03 | Controlo de Acesso & Densidade Leste | Setor Leste | 60 |
 
-> **Nota de Implementação:** Atualmente, as métricas exibidas pelas câmeras são strings/valores fixos simulados no código-fonte do front-end.
+Os valores de posição 3D, status e métricas iniciais também são definidos no código. Não devem ser interpretados como medições de câmeras físicas.
 
----
+## 2. O que é consultado na API
 
-## 2. Métricas de Fluxo de Pessoas
-*Exibidas na telemetria das câmeras interativas da Arena 3D.*
+O hook `src/hooks/useCameraTelemetry.ts` consulta `GET /api/v1/venue/cameras` a cada 10 segundos, enquanto a página está visível. A resposta da API é associada aos identificadores locais das câmeras.
 
-* **Contagem e densidade:** pessoas identificadas no setor e pessoas por metro quadrado.
-* **Taxa de passagem:** quantidade de pessoas que atravessa o setor por minuto.
-* **Nível de lotação:** estado operacional apresentado como fluxo normal, atenção ou lotação crítica.
+Quando há uma leitura vinculada a uma zona, o painel exibe os valores recebidos da API, como quantidade de pessoas, espera, densidade, status e confiança informada pela API.
 
----
+Quando não existe zona correspondente ou leitura disponível, o Frontend apresenta as métricas estáticas configuradas em `HARDWARE_CAMERAS` e marca os valores como simulados.
 
-## 3. Fluxo de Dados de Telemetria
-*Baseado no contrato de tipos `TelemetryReading`.*
+## 3. Ausência de integração física nesta versão
 
-O ciclo de vida dos dados de telemetria opera no seguinte pipeline contínuo:
-1. **Captura:** Dispositivos de borda / Câmeras coletam frames e sinais brutos do ambiente.
-2. **Inferência:** Processamento local ou em nuvem para extração de contagem de público, fluxo e gargalos.
-3. **API:** Transmissão via endpoints REST/WebSocket estruturados no payload de telemetria.
-4. **Painel (Dashboard):** Renderização em tempo real na interface web (React + Vite + Tailwind).
+No código enviado não foi encontrada conexão direta com câmeras físicas por RTSP, ONVIF ou SDK de fabricante. Os FPS e posições são dados de apresentação. Não há configuração de IP, usuário/senha de câmera ou dispositivo de borda no Frontend.
 
----
+A análise de vídeo deve ser descrita conforme o fluxo implementado no Backend e no serviço de IA. Não afirmar que as sete câmeras listadas estão transmitindo ao vivo.
 
-## 4. Modos de Degradação do Sistema
-*Baseado nas diretrizes de resiliência definidas em `src/types/publico.ts`.*
+## 4. Dados que precisam ser confirmados pela equipe
 
-* **`FALLBACK_502` (Bad Gateway / Falha de Conexão com API):** 
-  * *Significado:* O servidor de telemetria está inacessível ou fora do ar. O painel aciona dados estáticos de contingência para evitar tela em branco.
-* **`CONTINGENCIA_503` (Serviço Indisponível / Sobrecarga):** 
-  * *Significado:* A infraestrutura de backend está sobrecarregada ou em manutenção programada. O sistema reduz a frequência de requisições e exibe aviso de operação degradada.
-* **`MEDIA_MOVEL_504` (Gateway Timeout / Instabilidade de Rede):** 
-  * *Significado:* Latência elevada ou perda de pacotes na borda. O painel passa a estimar os valores exibidos utilizando uma janela de média móvel baseada nos últimos dados válidos conhecidos.
+Preencher somente se houver equipamentos físicos definidos ou homologados:
 
----
+- Modelos reais de câmera: [PREENCHER]
+- Dispositivo de borda utilizado: [PREENCHER]
+- Topologia e infraestrutura de rede: [PREENCHER]
+- Alimentação elétrica/PoE/UPS: [PREENCHER]
+- Altura, ângulo e posição de instalação: [PREENCHER]
+- Responsável pela instalação e manutenção: [PREENCHER]
 
-## 5. Especificações de Hardware Reais (A Levantar com a Equipe)
-* **Modelo das Câmeras:** `TODO: Preencher com os modelos exatos homologados (ex: Hikvision / Intelbras)`
-* **Dispositivo de Borda (Edge Device):** `TODO: Definir hardware utilizado (ex: NVIDIA Jetson Nano / Raspberry Pi 4 / Server Local)`
-* **Infraestrutura de Rede:** `TODO: Documentar topologia (Wi-Fi industrial, Cabeamento CAT6, VLANs)`
-* **Alimentação Energética:** `TODO: Informar tipo de alimentação (PoE+, Fontes redundantes, No-break)`
-* **Altura e Ângulo Reais de Instalação:** `TODO: Mapear gabarito de instalação física de cada câmera`
-* **Calibração e Parâmetros Ópticos:** `TODO: Registrar matrizes de calibração e distorção de lente`
-* **Lista de Materiais (BOM) e Custos:** `TODO: Consolidar orçamento e fornecedores`
-
----
-
-## 6. Pontos de Falha e Plano de Contingência (A Combinar com o Mentor)
-* **Ponto de Falha 1 (Queda de Energia na Borda):** `TODO: Alinhar procedimento de recovery automático com o mentor.`
-* **Ponto de Falha 2 (Perda de Conectividade com a nuvem):** `TODO: Definir tempo de retenção de buffer local no dispositivo de borda.`
+Se o projeto continuar utilizando vídeos simulados e não houver câmeras físicas no escopo do MVP, informar isso explicitamente em vez de preencher os campos com modelos hipotéticos.
