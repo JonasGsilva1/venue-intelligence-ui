@@ -23,6 +23,7 @@ export function useRealtimeStream(
     let ws: WebSocket | null = null;
     let pingTimer: ReturnType<typeof setInterval> | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelayMs = 10_000;
     let active = true;
 
     void getSseSnapshot(controller.signal)
@@ -45,6 +46,7 @@ export function useRealtimeStream(
 
       ws.onopen = () => {
         if (!active) return;
+        retryDelayMs = 10_000;
         setConectadoWs(true);
         pingTimer = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
@@ -58,7 +60,7 @@ export function useRealtimeStream(
         try {
           const evento = JSON.parse(String(msg.data)) as EventoTempoReal;
           setUltimoEvento(evento);
-          if (evento.tipo !== 'heartbeat') {
+          if (evento.tipo !== 'heartbeat' && evento.tipo !== 'snapshot') {
             onEventoRef.current?.(evento);
           }
         } catch {
@@ -70,7 +72,9 @@ export function useRealtimeStream(
         if (pingTimer) clearInterval(pingTimer);
         if (!active) return;
         setConectadoWs(false);
-        reconnectTimer = setTimeout(connect, 5_000);
+        const delay = retryDelayMs;
+        retryDelayMs = Math.min(30_000, retryDelayMs * 2);
+        reconnectTimer = setTimeout(connect, delay);
       };
 
       ws.onerror = () => {

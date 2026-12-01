@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -33,7 +33,6 @@ import {
   getReadinessHeatmap,
   getSintese,
   mensagemDeErro,
-  pingStatusPdvs,
   postAcionarFluxo,
   postCapturaInstagramavel,
   postCriarAtracao,
@@ -110,11 +109,13 @@ export default function App() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
-  const [autoRefreshInterval, setAutoRefreshInterval] = useState('10s');
+  const [autoRefreshInterval, setAutoRefreshInterval] = useState('30s');
   const [lastUpdate, setLastUpdate] = useState('--:--:--');
   const [pingLatency, setPingLatency] = useState<number>(0);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [acaoFeedback, setAcaoFeedback] = useState<{ tipo: 'ok' | 'erro' | 'info'; texto: string } | null>(null);
+  const carregandoRef = useRef(false);
+  const ultimoEventoRef = useRef(0);
 
   const { ocupado, feedback, despachoOps, limparFeedback } = useOpsActions();
 
@@ -122,38 +123,45 @@ export default function App() {
   const [formSetor, setFormSetor] = useState('Arena Principal');
   const [formPatrocinador, setFormPatrocinador] = useState('');
 
-  const intervaloMs = (parseInt(autoRefreshInterval, 10) || 10) * 1000;
+  const intervaloMs = (parseInt(autoRefreshInterval, 10) || 30) * 1000;
 
   const carregarTudo = useCallback(async (signal?: AbortSignal) => {
-    const [
-      pingRes,
-      healthRes,
-      zonasRes,
-      instasRes,
-      sinteseRes,
-      readinessRes,
-      dropoffRes,
-    ] = await Promise.allSettled([
-      pingStatusPdvs(signal),
-      getHealth(signal),
-      getPdvStatus(signal),
-      getInstagramaveis(signal),
-      getSintese(signal),
-      getReadinessHeatmap(signal),
-      getDropoffSummary(signal),
-    ]);
+    if (carregandoRef.current) return;
+    carregandoRef.current = true;
+    const inicioPing = performance.now();
+    try {
+      const [
+        healthRes,
+        zonasRes,
+        instasRes,
+        sinteseRes,
+        readinessRes,
+        dropoffRes,
+      ] = await Promise.allSettled([
+        getHealth(signal),
+        getPdvStatus(signal),
+        getInstagramaveis(signal),
+        getSintese(signal),
+        getReadinessHeatmap(signal),
+        getDropoffSummary(signal),
+      ]);
 
-    if (signal?.aborted) return;
+      if (signal?.aborted) return;
 
-    if (pingRes.status === 'fulfilled') setPingLatency(pingRes.value);
-    if (healthRes.status === 'fulfilled') setHealth(healthRes.value);
-    if (zonasRes.status === 'fulfilled') setZonas(zonasRes.value);
-    if (instasRes.status === 'fulfilled') setInstas(instasRes.value);
-    if (sinteseRes.status === 'fulfilled') setSintese(sinteseRes.value);
-    if (readinessRes.status === 'fulfilled') setReadinessHeatmap(readinessRes.value);
-    if (dropoffRes.status === 'fulfilled') setDropoff(dropoffRes.value);
+      if (healthRes.status === 'fulfilled') {
+        setPingLatency(Math.max(1, Math.round(performance.now() - inicioPing)));
+        setHealth(healthRes.value);
+      }
+      if (zonasRes.status === 'fulfilled') setZonas(zonasRes.value);
+      if (instasRes.status === 'fulfilled') setInstas(instasRes.value);
+      if (sinteseRes.status === 'fulfilled') setSintese(sinteseRes.value);
+      if (readinessRes.status === 'fulfilled') setReadinessHeatmap(readinessRes.value);
+      if (dropoffRes.status === 'fulfilled') setDropoff(dropoffRes.value);
 
-    setLastUpdate(new Date().toTimeString().split(' ')[0]);
+      setLastUpdate(new Date().toTimeString().split(' ')[0]);
+    } finally {
+      carregandoRef.current = false;
+    }
   }, []);
 
   useEffect(() => {
@@ -169,6 +177,9 @@ export default function App() {
   }, [carregarTudo, intervaloMs, token]);
 
   const handleEventoTempoReal = useCallback(() => {
+    const agora = Date.now();
+    if (agora - ultimoEventoRef.current < 3_000) return;
+    ultimoEventoRef.current = agora;
     setRefreshSignal((n) => n + 1);
     void carregarTudo();
   }, [carregarTudo]);
@@ -340,9 +351,9 @@ export default function App() {
                 onChange={(e) => setAutoRefreshInterval(e.target.value)}
                 className="bg-transparent text-raiz-text-light font-bold focus:outline-none cursor-pointer"
               >
-                <option value="5s" className="bg-raiz-dark">5s</option>
-                <option value="10s" className="bg-raiz-dark">10s</option>
+                <option value="15s" className="bg-raiz-dark">15s</option>
                 <option value="30s" className="bg-raiz-dark">30s</option>
+                <option value="60s" className="bg-raiz-dark">60s</option>
               </select>
             </div>
 

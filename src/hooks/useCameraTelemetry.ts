@@ -4,7 +4,7 @@ import type { HardwareCamera } from '../components/Venue3DScene';
 import { getCameras, mensagemDeErro } from '../services/venueApi';
 import type { PdvStatusItem } from '../types/publico';
 
-const INTERVALO_PADRAO_MS = 10_000;
+const INTERVALO_PADRAO_MS = 30_000;
 
 export interface CameraTelemetria {
   camera: HardwareCamera;
