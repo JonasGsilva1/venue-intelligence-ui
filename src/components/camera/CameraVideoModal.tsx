@@ -402,7 +402,7 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
           simular_falha_ia: 'NENHUMA',
         });
         setApiResult(res);
-        setApiError(null);
+        setApiError(res.aviso_contingencia ?? null);
         setTimeline((prev) => [
           ...prev.slice(-59),
           {
@@ -412,7 +412,6 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
             esperaSeg: res.leitura.tempo_espera_seg,
           },
         ]);
-        onTelemetrySynced();
       } catch (err) {
         // Fallback local caso a API esteja offline ou inacessível, mantendo as métricas visíveis
         const pax = coordsToSend.length;
@@ -487,7 +486,7 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
             setTrackerStats(tracked.stats);
             drawOverlay(tracked.detections);
 
-            if (now - lastApiSyncAtRef.current >= 2500 && !syncInFlightRef.current) {
+            if (now - lastApiSyncAtRef.current >= 3000 && !syncInFlightRef.current) {
               lastApiSyncAtRef.current = now;
               void syncWithApi(tracked.detections, tracked.stats, video.currentTime);
             }
@@ -758,7 +757,12 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (frameCounterRef.current > 0 || apiResult !== null) {
+                onTelemetrySynced();
+              }
+              onClose();
+            }}
             aria-label="Fechar janela de vídeo"
             className="rounded-lg p-1.5 text-raiz-text-light/75 transition-colors hover:bg-raiz-border-dark hover:text-raiz-text-light"
           >
@@ -799,6 +803,7 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
                     onEnded={() => {
                       setIsPlaying(false);
                       setVideoEnded(true);
+                      onTelemetrySynced();
                     }}
                     onError={() => {
                       setIsPlaying(false);

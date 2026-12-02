@@ -162,12 +162,17 @@ export async function postFrameAnalysis(
   body: FrameAnalysisRequest,
   signal?: AbortSignal,
 ): Promise<FrameAnalysisResponse> {
-  const { data } = await api.post<FrameAnalysisResponse>('/api/v1/telemetry/frame-analysis', body, {
+  const res = await api.post<FrameAnalysisResponse>('/api/v1/telemetry/frame-analysis', body, {
     signal,
     headers: authHeaders(),
     timeout: TIMEOUT_MS,
+    validateStatus: (status) =>
+      (status >= 200 && status < 300) || status === 502 || status === 503 || status === 504,
   });
-  return data;
+  if (res.data && typeof res.data === 'object' && 'leitura' in res.data) {
+    return res.data;
+  }
+  throw new Error(`Resposta inesperada da API (${res.status}).`);
 }
 
 export async function postYoloScan(
