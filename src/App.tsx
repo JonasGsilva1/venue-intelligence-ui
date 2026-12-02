@@ -4,7 +4,6 @@ import {
   Bot,
   Camera,
   Compass,
-  Film,
   LogIn,
   Plus,
   Radio,
@@ -20,7 +19,6 @@ import { CameraTelemetryPanel } from './components/camera/CameraTelemetryPanel';
 import { ApiToast } from './components/ui/ApiToast';
 import { LoginModal } from './components/auth/LoginModal';
 import { PredicaoGargalosView } from './components/predicao/PredicaoGargalosView';
-import { DriveVideosView } from './components/DriveVideosView';
 import { useAuth } from './context/AuthContext';
 import { useOpsActions } from './hooks/useOpsActions';
 import { useHistoricoTelemetria } from './hooks/useHistoricoTelemetria';
@@ -102,7 +100,7 @@ export default function App() {
   const [dropoff, setDropoff] = useState<AnalyticsSummaryResponse | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'tudo' | 'sintese' | 'instagramavel' | 'predicao' | 'videos'>('tudo');
+  const [activeTab, setActiveTab] = useState<'tudo' | 'sintese' | 'instagramavel' | 'predicao'>('tudo');
   const [show3DMap, setShow3DMap] = useState(true);
   const [selectedAtracaoId, setSelectedAtracaoId] = useState<string | null>(null);
   const [filtroSetor, setFiltroSetor] = useState<string | null>(null);
@@ -467,19 +465,6 @@ export default function App() {
               >
                 <span>Síntese Acumulada</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('videos')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors whitespace-nowrap font-medium ${
-                  activeTab === 'videos'
-                    ? 'text-raiz-accent font-bold bg-raiz-section border border-raiz-accent/40'
-                    : 'text-raiz-text-light/75 hover:text-raiz-text-light'
-                }`}
-              >
-                <Film className="w-3.5 h-3.5 text-raiz-accent" />
-                <span>Vídeos em Nuvem</span>
-              </button>
             </div>
 
             <button
@@ -582,9 +567,6 @@ export default function App() {
             />
           </div>
         )}
-
-        {/* Seção: Vídeos em Nuvem */}
-        {activeTab === 'videos' && <DriveVideosView />}
 
         {/* Seção 3: Pontos Instagramáveis */}
         {(activeTab === 'tudo' || activeTab === 'instagramavel') && (

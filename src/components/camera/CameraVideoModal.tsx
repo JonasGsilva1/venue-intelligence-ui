@@ -4,9 +4,12 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  Cloud,
   Cpu,
+  Film,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Send,
   Upload,
@@ -20,7 +23,13 @@ import {
   postFrameAnalysis,
   postYoloScan,
 } from '../../services/venueApi';
+import {
+  getDriveVideoContentUrl,
+  getDriveVideos,
+  selecionarVideoParaCamera,
+} from '../../services/videosApi';
 import type { CameraApiItem, FrameAnalysisResponse, LeituraV2 } from '../../types/ops';
+import type { DriveVideo } from '../../types/videos';
 import {
   DEFAULT_ZONA_ESTANDE,
   DEFAULT_ZONA_FILA,
@@ -88,13 +97,23 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
   const lastApiSyncAtRef = useRef(0);
   const frameCounterRef = useRef(0);
   const dragRef = useRef<DragTarget | null>(null);
+  const autoStartedRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const videoUrlRef = useRef<string | null>(null);
 
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  videoUrlRef.current = videoUrl;
   const [videoName, setVideoName] = useState<string | null>(null);
+  const [videoReady, setVideoReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [videoEnded, setVideoEnded] = useState(false);
   const [durationSec, setDurationSec] = useState(0);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
+
+  const [cloudVideos, setCloudVideos] = useState<DriveVideo[]>([]);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [selectedCloudVideoId, setSelectedCloudVideoId] = useState<string | null>(null);
 
   const [modelState, setModelState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [modelError, setModelError] = useState<string | null>(null);
@@ -126,29 +145,110 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
   const [serverCamera, setServerCamera] = useState<CameraApiItem | null>(null);
   const [serverScanBusy, setServerScanBusy] = useState(false);
 
-  const fallbackConfig = item ? CAMERA_DEFAULT_PDV_ID[item.camera.id] : undefined;
+  const cameraId = item?.camera.id ?? null;
+  const fallbackConfig = cameraId ? CAMERA_DEFAULT_PDV_ID[cameraId] : undefined;
   const pdvId = serverCamera?.zona.id ?? item?.zona?.id ?? fallbackConfig?.pdvId ?? 1;
   const zonaAreaM2 = serverCamera?.zona.area_m2 ?? item?.zona?.area_m2 ?? fallbackConfig?.areaM2 ?? 35;
   const zonaCapacidade = serverCamera?.zona.capacidade ?? item?.zona?.capacidade ?? fallbackConfig?.capacidade ?? 40;
   const zonaTempoServico = fallbackConfig?.tempoServicoSeg ?? 25;
 
-  // Carrega detalhes individuais da câmera (GET /api/v1/venue/cameras/{id}) e pré-carrega YOLOv8n ONNX
+  const revogarBlobAtual = useCallback(() => {
+    if (videoUrlRef.current?.startsWith('blob:')) {
+      URL.revokeObjectURL(videoUrlRef.current);
+    }
+  }, []);
+
+  const selecionarVideoNuvem = useCallback(
+    (video: DriveVideo) => {
+      revogarBlobAtual();
+      trackerRef.current.reset();
+      frameCounterRef.current = 0;
+      lastApiSyncAtRef.current = 0;
+      autoStartedRef.current = false;
+      setSelectedCloudVideoId(video.id);
+      setVideoUrl(getDriveVideoContentUrl(video.content_url));
+      setVideoName(video.name);
+      setVideoReady(false);
+      setVideoEnded(false);
+      setIsPlaying(false);
+      setDurationSec(0);
+      setCurrentTimeSec(0);
+      setDetections([]);
+      setTimeline([]);
+      setApiResult(null);
+      setApiError(null);
+      setTrackerStats({ entradas: 0, saidas: 0, permanenciaMediaSeg: 0, ativos: 0 });
+    },
+    [revogarBlobAtual],
+  );
+
+  const carregarVideosNuvem = useCallback(
+    async (camId: string, forceRefresh = false, signal?: AbortSignal) => {
+      setCloudLoading(true);
+      setCloudError(null);
+      try {
+        const lista = await getDriveVideos(signal, forceRefresh);
+        if (signal?.aborted) return;
+        setCloudVideos(lista);
+        const escolhido = selecionarVideoParaCamera(camId, lista);
+        if (escolhido) {
+          selecionarVideoNuvem(escolhido);
+        }
+      } catch (err) {
+        if (!signal?.aborted) {
+          setCloudError(mensagemDeErro(err));
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setCloudLoading(false);
+        }
+      }
+    },
+    [selecionarVideoNuvem],
+  );
+
+  // Carrega detalhes da câmera, lista os vídeos em nuvem e pré-carrega o modelo YOLOv8n ONNX
   useEffect(() => {
-    if (!item) {
+    if (!cameraId) {
+      revogarBlobAtual();
       setServerCamera(null);
+      setVideoUrl(null);
+      setVideoName(null);
+      setSelectedCloudVideoId(null);
+      setCloudError(null);
+      setVideoReady(false);
+      setIsPlaying(false);
+      autoStartedRef.current = false;
       return;
     }
+
+    const controller = new AbortController();
     let cancelled = false;
     setModelState('loading');
     setModelError(null);
+    revogarBlobAtual();
+    setVideoUrl(null);
+    setVideoName(null);
+    setSelectedCloudVideoId(null);
+    setVideoReady(false);
+    setIsPlaying(false);
+    setVideoEnded(false);
+    setDetections([]);
+    setTimeline([]);
+    setApiResult(null);
+    setApiError(null);
+    autoStartedRef.current = false;
+    trackerRef.current.reset();
 
-    void getCameraById(item.camera.id)
+    void getCameraById(cameraId)
       .then((cam) => {
         if (!cancelled) setServerCamera(cam);
       })
       .catch(() => {
         // Mantém fallback local se o detalhe falhar
       });
+
+    void carregarVideosNuvem(cameraId, false, controller.signal);
 
     loadYoloModel()
       .then(() => {
@@ -164,16 +264,36 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [item]);
+  }, [cameraId, carregarVideosNuvem, revogarBlobAtual]);
 
-  // Limpa recursos de vídeo ao trocar de câmera ou fechar modal
+  // Inicia análise automática pelo YOLOv8 assim que o vídeo em nuvem e o modelo estiverem prontos
+  useEffect(() => {
+    if (!videoUrl || !videoReady || modelState !== 'ready' || autoStartedRef.current) return;
+    autoStartedRef.current = true;
+    const video = videoRef.current;
+    if (video && video.paused) {
+      void video
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+        })
+        .catch(() => {
+          // Navegador pode exigir clique manual caso bloqueie autoplay
+        });
+    }
+  }, [videoUrl, videoReady, modelState]);
+
+  // Limpa recursos de vídeo e animação ao desmontar o componente
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
+      if (videoUrlRef.current?.startsWith('blob:')) {
+        URL.revokeObjectURL(videoUrlRef.current);
+      }
     };
-  }, [videoUrl]);
+  }, []);
 
   const drawOverlay = useCallback((dets: PersonDetection[]) => {
     const canvas = canvasRef.current;
@@ -259,6 +379,8 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
 
   const syncWithApi = useCallback(
     async (dets: PersonDetection[], stats: TrackerStats, videoSec: number) => {
+      if (syncInFlightRef.current) return;
+      syncInFlightRef.current = true;
       const filaCoords = dets
         .filter((d) => d.zona === 'fila')
         .map((d) => toApiCoordinate({ x: d.footX, y: d.footY }));
@@ -327,6 +449,8 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
           },
         ]);
         setApiError(mensagemDeErro(err));
+      } finally {
+        syncInFlightRef.current = false;
       }
     },
     [pdvId, item?.camera.tipo, zonaTempoServico, zonaAreaM2, onTelemetrySynced],
@@ -363,7 +487,7 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
             setTrackerStats(tracked.stats);
             drawOverlay(tracked.detections);
 
-            if (now - lastApiSyncAtRef.current >= 800) {
+            if (now - lastApiSyncAtRef.current >= 2500 && !syncInFlightRef.current) {
               lastApiSyncAtRef.current = now;
               void syncWithApi(tracked.detections, tracked.stats, video.currentTime);
             }
@@ -402,13 +526,16 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
       setApiError('Selecione um arquivo de vídeo válido (.mp4, .webm ou .mov).');
       return;
     }
-    if (videoUrl) URL.revokeObjectURL(videoUrl);
+    revogarBlobAtual();
     const url = URL.createObjectURL(file);
     trackerRef.current.reset();
     frameCounterRef.current = 0;
     lastApiSyncAtRef.current = 0;
+    autoStartedRef.current = false;
+    setSelectedCloudVideoId(null);
     setVideoUrl(url);
     setVideoName(file.name);
+    setVideoReady(false);
     setVideoEnded(false);
     setIsPlaying(false);
     setDetections([]);
@@ -655,17 +782,30 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
               {videoUrl ? (
                 <>
                   <video
+                    key={videoUrl}
                     ref={videoRef}
                     src={videoUrl}
+                    crossOrigin="anonymous"
                     muted
                     playsInline
                     onLoadedMetadata={(e) => {
                       setDurationSec(e.currentTarget.duration || 0);
+                      setVideoReady(true);
                       drawOverlay([]);
+                    }}
+                    onCanPlay={() => {
+                      setVideoReady(true);
                     }}
                     onEnded={() => {
                       setIsPlaying(false);
                       setVideoEnded(true);
+                    }}
+                    onError={() => {
+                      setIsPlaying(false);
+                      setVideoReady(false);
+                      setApiError(
+                        'Falha ao carregar o vídeo em nuvem. Tente recarregar a lista ou escolher outro vídeo.',
+                      );
                     }}
                     className="h-full w-full object-fill"
                   />
@@ -679,6 +819,44 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
                     className="absolute inset-0 h-full w-full cursor-crosshair touch-none"
                   />
                 </>
+              ) : cloudLoading ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center">
+                  <RefreshCw className="h-9 w-9 animate-spin text-raiz-accent" />
+                  <span className="text-sm font-bold text-raiz-text-light">
+                    Carregando vídeo da câmera em nuvem...
+                  </span>
+                  <span className="max-w-sm text-xs text-raiz-text-light/75">
+                    Consultando o acervo configurado e preparando a análise pelo YOLOv8n + mecanismo de filas.
+                  </span>
+                </div>
+              ) : cloudError ? (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
+                  <AlertTriangle className="h-8 w-8 text-amber-400" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-raiz-text-light">
+                      Não foi possível carregar o vídeo em nuvem
+                    </p>
+                    <p className="max-w-sm text-xs text-raiz-text-light/75">{cloudError}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void carregarVideosNuvem(item.camera.id, true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-raiz-accent px-3 py-1.5 text-xs font-bold text-raiz-text-dark hover:bg-raiz-accent/90"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Tentar carregar da nuvem</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-raiz-accent/40 bg-raiz-section px-3 py-1.5 text-xs font-semibold text-raiz-accent hover:bg-raiz-accent/10"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Escolher arquivo local</span>
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -687,7 +865,7 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
                 >
                   <Upload className="h-9 w-9 text-raiz-accent" />
                   <span className="text-sm font-bold text-raiz-text-light">
-                    Clique ou arraste um vídeo (.mp4 / .webm)
+                    Nenhum vídeo em nuvem disponível — selecione um arquivo (.mp4 / .webm)
                   </span>
                   <span className="max-w-sm text-xs text-raiz-text-light/75">
                     O vídeo é analisado localmente no seu navegador pelo YOLOv8n e apenas as coordenadas
@@ -713,6 +891,60 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
                 Erro no modelo YOLOv8n: {modelError}
               </div>
             )}
+
+            {/* Seletor de Vídeo em Nuvem da Câmera */}
+            <div className="rounded-xl border border-raiz-border-dark bg-raiz-section px-3 py-2 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-raiz-accent">
+                  <Cloud className="h-3.5 w-3.5" />
+                  <span>Vídeo em nuvem da câmera</span>
+                  <span className="font-mono font-normal text-raiz-text-light/60">
+                    {cloudLoading
+                      ? '(consultando...)'
+                      : `(${cloudVideos.length} ${cloudVideos.length === 1 ? 'disponível' : 'disponíveis'})`}
+                  </span>
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => void carregarVideosNuvem(item.camera.id, true)}
+                  disabled={cloudLoading}
+                  className="inline-flex items-center gap-1 rounded-md border border-raiz-border-dark bg-raiz-dark px-2 py-1 text-[10px] font-semibold text-raiz-text-light/80 hover:border-raiz-accent/40 hover:text-raiz-accent disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${cloudLoading ? 'animate-spin' : ''}`} />
+                  <span>Atualizar</span>
+                </button>
+              </div>
+
+              {cloudError && (
+                <p className="text-[11px] text-amber-300">
+                  Erro ao listar vídeos em nuvem: {cloudError}
+                </p>
+              )}
+
+              {cloudVideos.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {cloudVideos.map((v) => {
+                    const ativo = selectedCloudVideoId === v.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => selecionarVideoNuvem(v)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-mono transition-colors ${
+                          ativo
+                            ? 'border-raiz-accent bg-raiz-accent text-raiz-text-dark font-bold'
+                            : 'border-raiz-border-dark bg-raiz-dark text-raiz-text-light/80 hover:border-raiz-accent/50 hover:text-raiz-text-light'
+                        }`}
+                      >
+                        <Film className="h-3 w-3" />
+                        <span>{v.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {/* Controles do Player e Calibração */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-raiz-border-dark bg-raiz-section px-3 py-2">
@@ -743,7 +975,7 @@ export const CameraVideoModal: React.FC<CameraVideoModalProps> = ({
                   className="inline-flex items-center gap-1 rounded-lg border border-raiz-accent/40 bg-raiz-dark px-2.5 py-1.5 text-[11px] font-semibold text-raiz-accent hover:bg-raiz-accent/10"
                 >
                   <Upload className="h-3 w-3" />
-                  <span>{videoName ? 'Trocar vídeo' : 'Escolher vídeo'}</span>
+                  <span>Arquivo local</span>
                 </button>
 
                 <button
